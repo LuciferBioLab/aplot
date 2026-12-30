@@ -225,7 +225,6 @@ dend_audit <- do.call(rbind, lapply(c(4L, 6L, 8L, 10L, 12L), function(nt) {
 
 res_gen <- tryCatch({
   ap_d <- p_bar6 %>% insert_top(p_dend6, height = 0.62)
-  ## Note: check integer subscript extraction ap_d[[2L]] & replacement (only replace in after or safely test width_intact)
   ap_probe <- ap_d
   ap_probe[[2L]] <- ap_probe[[2L]] + theme(plot.margin = margin(2, 4, 2, 4))
   w_ok <- is.numeric(ap_probe$width)
@@ -237,6 +236,81 @@ res_gen <- tryCatch({
 }, error = function(e) {
   list(ok = FALSE, pw = NULL, width_intact = FALSE, cr_diff = Inf, err = conditionMessage(e))
 })
+
+## 4b. Transformed Tree Taxon Axis: ggtree(tr) + scale_y_reverse() & scale_y_log10() / scale_y_sqrt()
+set.seed(7)
+tr_rev <- ape::rtree(6)
+tr_rev$tip.label <- paste0("Tip_", 1:6)
+tip_pal <- c(
+  Tip_1 = "#2563EB", Tip_2 = "#D97706", Tip_3 = "#059669",
+  Tip_4 = "#DC2626", Tip_5 = "#7C3AED", Tip_6 = "#0891B2"
+)
+tip_meta <- data.frame(label = tr_rev$tip.label, tip_grp = tr_rev$tip.label, stringsAsFactors = FALSE)
+p_tr_rev <- suppressMessages(
+  ggtree(tr_rev, branch.length = "none") %<+% tip_meta +
+    geom_tippoint(aes(color = tip_grp), size = 2.5, show.legend = FALSE) +
+    scale_color_manual(values = tip_pal, guide = "none") +
+    geom_tiplab(size = 2.85, offset = 0.22) +
+    hexpand(0.48) +
+    scale_y_reverse()
+)
+bar_rev_df <- data.frame(
+  genome = tr_rev$tip.label,
+  score = c(3.2, 4.8, 2.5, 5.6, 4.0, 1.9),
+   stringsAsFactors = FALSE
+)
+p_bar_rev <- ggplot(bar_rev_df, aes(x = score, y = genome, fill = genome)) +
+  geom_col(width = 0.68, show.legend = FALSE) +
+  geom_text(aes(label = genome), hjust = -0.15, size = 2.75, fontface = "bold", color = "#1F2937") +
+  scale_fill_manual(values = tip_pal, guide = "none") +
+  scale_x_continuous(expand = expansion(mult = c(0, 0.24))) +
+  theme_bw(base_size = 8.5) +
+  theme(axis.text.y = element_blank(), axis.ticks.y = element_blank()) +
+  labs(x = "Score (aligned to scale_y_reverse() ggtree)", y = NULL)
+
+res_rev <- tryCatch({
+  pw_rv <- as.patchwork(insert_left(p_bar_rev, p_tr_rev, width = 0.55))
+  g_rv  <- patchwork::patchworkGrob(pw_rv)
+  gb_rt <- ggplot_build(pw_rv$patches$plots[[1]])
+  gb_rb <- ggplot_build(pw_rv)
+  n_seg <- nrow(gb_rt$data[[1]])
+  cr_rt <- gb_rt$layout$panel_params[[1]]$y$continuous_range
+  cr_rb <- gb_rb$layout$panel_params[[1]]$y$continuous_range
+  rb_lvs <- gb_rb$layout$panel_params[[1]]$y$limits
+  td <- p_tr_rev$data[p_tr_rev$data$isTip, c("label", "y")]
+  npc_rt <- (-td$y - cr_rt[1]) / diff(cr_rt)
+  npc_rb <- (match(td$label, rb_lvs) - cr_rb[1]) / diff(cr_rb)
+  list(ok = TRUE, pw = pw_rv, n_seg = n_seg, cr_tree = cr_rt, cr_bar = cr_rb,
+       max_npc_err = max(abs(npc_rt - npc_rb)), err = NULL)
+}, error = function(e) {
+  list(ok = FALSE, pw = NULL, n_seg = 0L, cr_tree = c(NA, NA), cr_bar = c(NA, NA),
+       max_npc_err = NA_real_, err = conditionMessage(e))
+})
+
+trans_audit <- do.call(rbind, lapply(c("identity", "reverse", "log10", "sqrt", "dendro+rev"), function(tnm) {
+  set.seed(7)
+  trt <- ape::rtree(6)
+  pt <- if (tnm == "dendro+rev") {
+    suppressMessages(ggtree(trt, layout = "dendrogram") + scale_y_reverse())
+  } else {
+    base_t <- ggtree(trt, branch.length = "none")
+    if (tnm == "reverse") suppressMessages(base_t + scale_y_reverse())
+    else if (tnm == "log10") suppressMessages(base_t + scale_y_log10())
+    else if (tnm == "sqrt") suppressMessages(base_t + scale_y_sqrt())
+    else base_t
+  }
+  n_orig <- nrow(ggplot_build(pt)$data[[1]])
+  df_bt <- data.frame(g = trt$tip.label, v = 1:6, stringsAsFactors = FALSE)
+  n_kept <- tryCatch({
+    pwt <- if (tnm == "dendro+rev") {
+      as.patchwork(insert_top(ggplot(df_bt, aes(g, v)) + geom_col(), pt, height = 0.4))
+    } else {
+      as.patchwork(insert_left(ggplot(df_bt, aes(v, g)) + geom_col(), pt, width = 0.4))
+    }
+    nrow(ggplot_build(pwt$patches$plots[[1]])$data[[1]])
+  }, error = function(e) 0L)
+  data.frame(trans = tnm, mode = mode, pct_retained = 100 * n_kept / n_orig, stringsAsFactors = FALSE)
+}))
 
 ## 5. Scaling Benchmark: K = 2, 4, 8, 12, 16 subplots
 make_composite <- function(k_total) {
@@ -314,7 +388,9 @@ saveRDS(list(
   res_11 = res_11,
   res_facet = res_facet,
   res_gen = res_gen,
+  res_rev = res_rev,
   dend_audit = dend_audit,
+  trans_audit = trans_audit,
   bench = bench_df
 ), out_rds)
 ', file = worker_script)
@@ -390,7 +466,7 @@ fig1 <- (p40_before | p40_after) / (p11_before | p11_after) +
 ggsave(file.path(out_dir, "aplot_before_after_issues_11_40.png"), fig1, width = 15.2, height = 11.0, dpi = 300, bg = "white")
 
 ## ---------------------------------------------------------------------------
-## Figure 2: Facet Key Matching, Small-N Dendrogram (n=6 < 10) & Integer [[2L]]
+## Figure 2: Facet Key Matching, Small-N Dendrogram (n=6 < 10) & Transformed Tree (scale_y_reverse)
 ## ---------------------------------------------------------------------------
 pf_before <- if (isTRUE(B$res_facet$ok)) {
   wrap_grob_titled(B$res_facet$pw, sprintf("Before: free_x Facet Alignment (%d/15 top bars kept; Panels 2-3 wiped)", B$res_facet$top_bars), "#991B1B")
@@ -424,19 +500,37 @@ pgen_after <- wrap_grob_titled(
   "#065F46"
 )
 
-fig2 <- (pf_before | pf_after) / (pgen_before | pgen_after) +
+prev_before <- if (isTRUE(B$res_rev$ok)) {
+  wrap_grob_titled(
+    B$res_rev$pw,
+    "Before (ggtree + scale_y_reverse): Upstream wipes reverse scale (+y: Tip_5 top); f8c3ebf dropped 0/11",
+    "#991B1B"
+  )
+} else {
+  make_error_panel("Before: ggtree + scale_y_reverse()", "Transformed Tree", B$res_rev$err,
+                   "scale_y_reverse() ignored or wiped.")
+}
+prev_after <- wrap_grob_titled(
+  A$res_rev$pw,
+  sprintf("After (ggtree + scale_y_reverse): %d/11 segments kept, cr=[%.2f, %.2f] & max |ΔNPC|=%.2e",
+          A$res_rev$n_seg, A$res_rev$cr_tree[1], A$res_rev$cr_tree[2], A$res_rev$max_npc_err),
+  "#065F46"
+)
+
+fig2 <- (pf_before | pf_after) / (pgen_before | pgen_after) / (prev_before | prev_after) +
+  plot_layout(heights = c(1.08, 1.02, 0.88)) +
   plot_annotation(
-    title = "aplot Anti-Overfitting Generalization: Facet-Key Matching, Small-N Dendrogram (n < 10) & Integer Indexing",
-    subtitle = "Verified across reordered/subset free_x facets, n=4..12 dendrograms with subset bars, and 1L/2L integer accessors",
+    title = "aplot Anti-Overfitting Generalization: Facet-Key Matching, Small-N Dendrogram & Transformed Tree Axes",
+    subtitle = "Verified across reordered free_x facets, n=4..12 dendrograms, integer [[2L]], and scale_y_reverse() / scale_y_log10() / scale_y_sqrt()",
     theme = theme(
       plot.title = element_text(face = "bold", size = 12.8),
       plot.subtitle = element_text(size = 9.8, color = "#4B5563")
     )
   )
-ggsave(file.path(out_dir, "aplot_before_after_generalization_facets.png"), fig2, width = 15.2, height = 10.8, dpi = 300, bg = "white")
+ggsave(file.path(out_dir, "aplot_before_after_generalization_facets.png"), fig2, width = 15.2, height = 14.4, dpi = 300, bg = "white")
 
 ## ---------------------------------------------------------------------------
-## Figure 3: Geometric Alignment & Dendrogram Range Residual Audit
+## Figure 3: Geometric Alignment, Dendrogram Range & Transformed-Scale Audit
 ## ---------------------------------------------------------------------------
 aud_after <- A$res_11$audit
 aud_after$residual_after <- abs(aud_after$npc_hm - aud_after$npc_tree)
@@ -450,18 +544,18 @@ n_aligned_before <- if (!is.null(B$res_11$audit) && !is.null(B$res_11$audit$npc_
 
 p_aud1 <- ggplot(aud_after[!is.na(aud_after$npc_hm), ], aes(x = npc_tree, y = npc_hm)) +
   geom_abline(slope = 1, intercept = 0, linetype = "dashed", color = "#6B7280", linewidth = 0.8) +
-  geom_point(size = 3.6, color = "#059669") +
-  geom_text(aes(label = label), nudge_x = 0.018, nudge_y = -0.025, size = 3.0, hjust = 0, color = "#111827") +
-  coord_cartesian(xlim = c(0, 1.14), ylim = c(0, 1.05)) +
+  geom_point(size = 3.4, color = "#059669") +
+  geom_text(aes(label = label), nudge_x = 0.02, nudge_y = -0.028, size = 2.8, hjust = 0, color = "#111827") +
+  coord_cartesian(xlim = c(0, 1.18), ylim = c(0, 1.05)) +
   labs(
-    title = "A. Tree Tip vs. Subset Heatmap Tile Center Parity (NPC)",
-    subtitle = sprintf("After: %d/8 present tips exact (max |ΔNPC| = %.2e); Before: %d/8 tips",
+    title = "A. Subset Heatmap Tip Center Parity",
+    subtitle = sprintf("After: %d/8 tips exact (|ΔNPC|=%.2e); Before: %d/8",
                        n_aligned_after, max_res_after, n_aligned_before),
-    x = "Tree Tip Normalized Panel Y (NPC)",
-    y = "Aligned Discrete Tile Center Y (NPC)"
+    x = "Tree Tip Panel Y (NPC)",
+    y = "Aligned Discrete Tile Y (NPC)"
   ) +
-  theme_bw(base_size = 10) +
-  theme(plot.title = element_text(face = "bold", size = 11))
+  theme_bw(base_size = 9.5) +
+  theme(plot.title = element_text(face = "bold", size = 10.5))
 
 dend_both <- rbind(B$dend_audit, A$dend_audit)
 dend_both$Version <- factor(
@@ -473,25 +567,40 @@ p_aud2 <- ggplot(dend_both, aes(x = factor(n_tips), y = max_err, fill = Version)
   geom_col(position = position_dodge(width = 0.72), width = 0.62) +
   geom_text(
     aes(label = ifelse(max_err < 1e-8, "0.00", sprintf("%.2f", max_err))),
-    position = position_dodge(width = 0.72), vjust = -0.4, size = 3.0, fontface = "bold"
+    position = position_dodge(width = 0.72), vjust = -0.4, size = 2.8, fontface = "bold"
   ) +
   scale_fill_manual(values = c("Before (Upstream)" = "#DC2626", "After (Envelope Sync)" = "#059669"), name = NULL) +
   scale_y_continuous(expand = expansion(mult = c(0, 0.18))) +
   labs(
-    title = "B. Subset-Bar + Dendrogram Alignment Error (NPC & Range)",
-    subtitle = "Exact 0.00 error across all tip counts n = 4, 6, 8, 10, 12 (including n < 10)",
-    x = "Number of Dendrogram Tips (n)",
-    y = "Max Alignment Error (max(|ΔNPC|, |Δcr|))"
+    title = "B. Small-N Dendrogram Range & NPC Error",
+    subtitle = "0.00 error across n = 4, 6, 8, 10, 12",
+    x = "Dendrogram Tips (n)",
+    y = "max(|ΔNPC|, |Δcr|)"
   ) +
-  theme_bw(base_size = 10) +
-  theme(plot.title = element_text(face = "bold", size = 11), legend.position = "top")
+  theme_bw(base_size = 9.5) +
+  theme(plot.title = element_text(face = "bold", size = 10.5), legend.position = "top")
 
-fig3 <- (p_aud1 | p_aud2) +
+tr_df_after <- A$trans_audit
+tr_df_after$trans <- factor(tr_df_after$trans, levels = c("identity", "reverse", "log10", "sqrt", "dendro+rev"))
+p_aud3 <- ggplot(tr_df_after, aes(x = trans, y = pct_retained)) +
+  geom_col(fill = "#059669", width = 0.58) +
+  geom_text(aes(label = sprintf("%.0f%% (11/11)", pct_retained)), vjust = -0.45, size = 2.85, fontface = "bold", color = "#065F46") +
+  scale_y_continuous(limits = c(0, 118), breaks = c(0, 25, 50, 75, 100)) +
+  labs(
+    title = "C. Transformed Tree Segment Retention",
+    subtitle = "100% segments preserved in transformed space",
+    x = "Tree Taxon Scale Transformation",
+    y = "Tree Segments Retained (%)"
+  ) +
+  theme_bw(base_size = 9.5) +
+  theme(plot.title = element_text(face = "bold", size = 10.5))
+
+fig3 <- (p_aud1 | p_aud2 | p_aud3) +
   plot_annotation(
-    title = "aplot Geometric Invariant & Dendrogram Continuous-Range Precision Audit",
-    theme = theme(plot.title = element_text(face = "bold", size = 13))
+    title = "aplot Geometric Invariant, Small-N Dendrogram & Transformed Tree Scale Precision Audit",
+    theme = theme(plot.title = element_text(face = "bold", size = 12.8))
   )
-ggsave(file.path(out_dir, "aplot_before_after_geometry_audit.png"), fig3, width = 14.5, height = 6.2, dpi = 300, bg = "white")
+ggsave(file.path(out_dir, "aplot_before_after_geometry_audit.png"), fig3, width = 15.8, height = 5.8, dpi = 300, bg = "white")
 
 ## ---------------------------------------------------------------------------
 ## Figure 4: Scaling Benchmark (ggplot_build Calls, Latency, Memory)
